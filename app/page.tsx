@@ -293,9 +293,7 @@ function SegmentedProgressBar({
 // ============================================================================
 export default function Home() {
   const { isLoaded, loadError } = useLoadScript({
-    googleMapsApiKey:
-      process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY ||
-      "",
+    googleMapsApiKey: process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY || "",
   });
 
   // Theme State (Syncs with OS system settings by default + manual override)
@@ -338,9 +336,12 @@ export default function Home() {
   const [openInfoNodeId, setOpenInfoNodeId] = useState<string | null>(null);
   const [clickAnimKeys, setClickAnimKeys] = useState<Record<string, number>>({});
 
-  // Map & UI State
+  // Map, Live NEXRAD Radar & UI State
   const mapRef = useRef<google.maps.Map | null>(null);
+  const [mapInstance, setMapInstance] = useState<google.maps.Map | null>(null);
   const [mapType, setMapType] = useState<"roadmap" | "hybrid">("roadmap");
+  const [showRadar, setShowRadar] = useState<boolean>(true);
+  const [radarTick, setRadarTick] = useState<number>(0);
   const [currentTimestamp, setCurrentTimestamp] = useState<string>("");
   const [mapReady, setMapReady] = useState<boolean>(false);
 
@@ -365,6 +366,44 @@ export default function Home() {
     const poll = setInterval(fetchTelemetry, 2000);
     return () => clearInterval(poll);
   }, []);
+
+  // Refresh NOAA NEXRAD radar tiles every 5 minutes (client-only to satisfy Next.js 16 Cache Components)
+  useEffect(() => {
+    const updateTick = () => setRadarTick(Math.floor(Date.now() / 300000));
+    updateTick();
+    const timer = setInterval(updateTick, 5 * 60 * 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  // Attach / remove live NOAA NEXRAD precipitation radar layer on Google Maps
+  useEffect(() => {
+    if (!mapInstance || typeof window === "undefined" || !window.google?.maps) {
+      return;
+    }
+
+    mapInstance.overlayMapTypes.clear();
+    if (!showRadar || radarTick === 0) return;
+
+    const radarLayer = new window.google.maps.ImageMapType({
+      getTileUrl: (coord, zoom) => {
+        if (!coord) return "";
+        const limit = Math.pow(2, zoom);
+        if (coord.y < 0 || coord.y >= limit) return "";
+        const x = ((coord.x % limit) + limit) % limit;
+        return `https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/nexrad-n0q-900913/${zoom}/${x}/${coord.y}.png?t=${radarTick}`;
+      },
+      tileSize: new window.google.maps.Size(256, 256),
+      opacity: isDark ? 0.65 : 0.55,
+      name: "NOAA NEXRAD Radar",
+      maxZoom: 18,
+    });
+
+    mapInstance.overlayMapTypes.push(radarLayer);
+
+    return () => {
+      mapInstance.overlayMapTypes.clear();
+    };
+  }, [mapInstance, showRadar, radarTick, isDark]);
 
   // Clock & initial map mount timer
   useEffect(() => {
@@ -815,9 +854,9 @@ export default function Home() {
               MAIN DASHBOARD GRID (8-Col Map + 4-Col Multi-Node Sidebar)
              ================================================================== */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-            {/* Left 8 Columns: Interactive Multi-Node Google Map */}
+            {/* Left 8 Columns: Interactive Multi-Node Google Map + Live Radar */}
             <div className={`lg:col-span-8 border-2 overflow-hidden ${cardSurface}`}>
-              {/* Clean Dark Map Header Bar (No individual node buttons) */}
+              {/* Clean Dark Map Header Bar */}
               <div
                 className={`${headerBar} px-4 py-2.5 flex flex-wrap items-center justify-between gap-2`}
               >
@@ -844,6 +883,17 @@ export default function Home() {
                     className="px-2.5 py-1 text-[11px] font-extrabold uppercase bg-[#2A3140] text-white hover:bg-[#374151] cursor-pointer"
                   >
                     RGV
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowRadar((prev) => !prev)}
+                    className={`px-2.5 py-1 text-[11px] font-black uppercase cursor-pointer ${
+                      showRadar
+                        ? "bg-[#22DF79] text-[#12151C]"
+                        : "bg-[#2A3140] text-white hover:bg-[#374151]"
+                    }`}
+                  >
+                    {showRadar ? "RADAR ON" : "RADAR"}
                   </button>
                   <button
                     type="button"
@@ -890,9 +940,11 @@ export default function Home() {
                     center={RGV_CENTER}
                     onLoad={(map) => {
                       mapRef.current = map;
+                      setMapInstance(map);
                     }}
                     onUnmount={() => {
                       mapRef.current = null;
+                      setMapInstance(null);
                     }}
                     options={{
                       styles:
@@ -1038,6 +1090,41 @@ export default function Home() {
                       </InfoWindow>
                     )}
                   </GoogleMap>
+                )}
+
+                {/* Floating Neo-Brutalist Rain Intensity Legend */}
+                {isLoaded && mapReady && showRadar && (
+                  <div
+                    className={`pointer-events-none absolute top-3 left-3 z-10 border-2 px-2.5 py-2 ${
+                      isDark
+                        ? "bg-[#161B24]/95 border-[#334155] text-[#F8FAFC] shadow-[3px_3px_0px_#090B10]"
+                        : "bg-white/95 border-[#12151C] text-[#12151C] shadow-[3px_3px_0px_#12151C]"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-3 mb-1">
+                      <span className="font-mono text-[10px] font-black uppercase tracking-wider">
+                        NEXRAD Rain Radar
+                      </span>
+                      <span className="font-mono text-[9px] font-bold uppercase text-[#22DF79]">
+                        LIVE
+                      </span>
+                    </div>
+                    <div
+                      className="h-2 w-36 border border-[#12151C]"
+                      style={{
+                        background:
+                          "linear-gradient(90deg, #38bdf8 0%, #22c55e 28%, #facc15 55%, #f97316 74%, #ef4444 88%, #d946ef 100%)",
+                      }}
+                    />
+                    <div
+                      className={`mt-1 flex justify-between font-mono text-[9px] font-bold uppercase ${mutedText}`}
+                    >
+                      <span>Light</span>
+                      <span>Mod</span>
+                      <span>Heavy</span>
+                      <span>Severe</span>
+                    </div>
+                  </div>
                 )}
               </div>
             </div>
